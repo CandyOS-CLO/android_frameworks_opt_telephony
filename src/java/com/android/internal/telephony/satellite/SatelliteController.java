@@ -1093,7 +1093,17 @@ public class SatelliteController extends Handler {
             sInstance = new SatelliteController(
                     context, WorkerThread.get().getLooper(), featureFlags);
             sInstance.mSatelliteModemInterface.initialize();
+            sInstance.post(sInstance::resolveSupportWithoutVendorService);
         }
+    }
+
+    private void resolveSupportWithoutVendorService() {
+        if (getIsSatelliteSupported() != null
+                || mSatelliteModemInterface.isSatelliteServiceSupported()) {
+            return;
+        }
+        plogd("resolveSupportWithoutVendorService: no satellite vendor service is configured");
+        updateSatelliteSupportedState(false);
     }
 
     /**
