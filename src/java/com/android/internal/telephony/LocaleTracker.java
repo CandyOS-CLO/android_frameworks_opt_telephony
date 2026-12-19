@@ -624,7 +624,7 @@ public class LocaleTracker extends Handler {
             mLocalLog.log(msg);
             mLastKnownMobileCountries = mobileCountries;
 
-            if (mobileCountries != null && mobileCountries.getCountryIsoCodes().size() == 1) {
+            if (mobileCountries != null) {
                 mCountryDetectionListener.onCountryDetected(
                         mobileCountries.getDefaultCountryIsoCode());
             } else {

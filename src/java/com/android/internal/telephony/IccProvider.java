@@ -178,7 +178,7 @@ public class IccProvider extends ContentProvider {
             for (int i = 0; i < subIdCount; i++) {
                 subId = subInfoList.get(i).getSubscriptionId();
                 result[i] = loadFromEf(efType, subId);
-                Rlog.i(TAG,"ADN Records loaded for Subscription ::" + subId);
+                Rlog.i(TAG,"ADN Records loaded for Subscription: " + subId);
             }
         }
 
@@ -226,13 +226,13 @@ public class IccProvider extends ContentProvider {
             case FDN:
                 efType = IccConstants.EF_FDN;
                 subId = SubscriptionManager.getDefaultSubscriptionId();
-                pin2 = initialValues.getAsString("pin2");
+                pin2 = initialValues.getAsString(STR_PIN2);
                 break;
 
             case FDN_SUB:
                 efType = IccConstants.EF_FDN;
                 subId = getRequestSubId(url);
-                pin2 = initialValues.getAsString("pin2");
+                pin2 = initialValues.getAsString(STR_PIN2);
                 break;
 
             default:
@@ -344,7 +344,7 @@ public class IccProvider extends ContentProvider {
 
             default:
                 throw new UnsupportedOperationException(
-                        "Cannot insert into URL: " + url);
+                        "Cannot delete URL: " + url);
         }
 
         if (DBG) log("delete");
@@ -365,12 +365,12 @@ public class IccProvider extends ContentProvider {
 
         while (--n >= 0) {
             String param = tokens[n];
-            if (DBG) log("parsing '" + param + "'");
+            if (DBG) log("parsing '" + Rlog.pii(TAG, param) + "'");
 
             String[] pair = param.split("=", 2);
 
             if (pair.length != 2) {
-                Rlog.e(TAG, "resolve: bad whereClause parameter: " + param);
+                Rlog.e(TAG, "resolve: bad whereClause parameter: " + Rlog.pii(TAG, param));
                 continue;
             }
             String key = pair[0].trim();
@@ -403,12 +403,12 @@ public class IccProvider extends ContentProvider {
         values.put(STR_NEW_NUMBER,"");
         values.put(STR_NEW_EMAILS,"");
         values.put(STR_NEW_ANRS,"");
-        if ((efType == FDN) && TextUtils.isEmpty(pin2)) {
 // QTI_END: 2018-03-07: Telephony: SimPhoneBook: Add ANR/EMAIL support for USIM phonebook.
+        if ((efType == IccConstants.EF_FDN) && TextUtils.isEmpty(pin2)) {
             return 0;
         }
 // QTI_BEGIN: 2018-03-07: Telephony: SimPhoneBook: Add ANR/EMAIL support for USIM phonebook.
-        if (DBG) log("delete mvalues= " + values);
+        if (DBG) log("delete mvalues= " + Rlog.pii(TAG, values));
         boolean success = updateIccRecordInEf(efType, values, pin2, subId);
 // QTI_END: 2018-03-07: Telephony: SimPhoneBook: Add ANR/EMAIL support for USIM phonebook.
         if (!success) {
@@ -442,19 +442,21 @@ public class IccProvider extends ContentProvider {
             case FDN:
                 efType = IccConstants.EF_FDN;
                 subId = SubscriptionManager.getDefaultSubscriptionId();
-                pin2 = values.getAsString("pin2");
+                pin2 = values.getAsString(STR_PIN2);
                 break;
 
             case FDN_SUB:
                 efType = IccConstants.EF_FDN;
                 subId = getRequestSubId(url);
-                pin2 = values.getAsString("pin2");
+                pin2 = values.getAsString(STR_PIN2);
                 break;
 
             default:
                 throw new UnsupportedOperationException(
-                        "Cannot insert into URL: " + url);
+                        "Cannot update URL: " + url);
         }
+
+        values.remove(STR_PIN2);
 
 // QTI_BEGIN: 2018-03-07: Telephony: SimPhoneBook: Add ANR/EMAIL support for USIM phonebook.
         boolean success = updateIccRecordInEf(efType, values, pin2, subId);
@@ -514,7 +516,7 @@ public class IccProvider extends ContentProvider {
 // QTI_BEGIN: 2018-03-07: Telephony: SimPhoneBook: Add ANR/EMAIL support for USIM phonebook.
         if (DBG) log("updateIccRecordInEf: efType=" + efType +
 // QTI_END: 2018-03-07: Telephony: SimPhoneBook: Add ANR/EMAIL support for USIM phonebook.
-                ", values: [ "+ values + "  ], subId:" + subId);
+                ", values: [ "+ Rlog.pii(TAG, values) + "  ], subId:" + subId);
         try {
             IIccPhoneBook iccIpb = IIccPhoneBook.Stub.asInterface(
                     TelephonyFrameworkInitializer
@@ -553,7 +555,8 @@ public class IccProvider extends ContentProvider {
 // QTI_END: 2018-03-07: Telephony: SimPhoneBook: Add ANR/EMAIL support for USIM phonebook.
             String alphaTag = record.getAlphaTag();
             String number = record.getNumber();
-            if (DBG) log("loadRecord: " + alphaTag + ", " + Rlog.pii(TAG, number));
+
+            if (DBG) log("loadRecord: " + Rlog.pii(TAG, alphaTag) + ", " + Rlog.pii(TAG, number));
             contact[0] = alphaTag;
             contact[1] = number;
 
@@ -573,7 +576,7 @@ public class IccProvider extends ContentProvider {
             if (anrs != null) {
                 StringBuilder anrString = new StringBuilder();
                 for (String anr : anrs) {
-                    if (DBG) log("Adding anr:" + anr);
+                    if (DBG) log("Adding anr:" + Rlog.pii(TAG, anr));
                     anrString.append(anr);
                     anrString.append(":");
                 }

@@ -491,14 +491,31 @@ public class ImsPhoneConnection extends Connection implements
         }
     }
 
+    private boolean canTransfer(ImsPhoneConnection connection) {
+        return (connection != null
+                && mOwner == connection.mOwner
+                && mImsCall != null
+                && mParent != null
+                && mParent.getState() == ImsPhoneCall.State.ACTIVE
+                && connection.getImsCall() != null
+                && connection.mParent != null
+                && connection.mParent.getState() == ImsPhoneCall.State.HOLDING);
+    }
+
     @Override
     public void consultativeTransfer(Connection other) throws CallStateException {
+        if (!(other instanceof ImsPhoneConnection)) {
+            throw new CallStateException("other connection is not an ImsPhoneConnection");
+        }
+        ImsPhoneConnection bgConnection = (ImsPhoneConnection) other;
+        ImsCall bgImsCall = bgConnection.getImsCall();
+
+        if (!canTransfer(bgConnection)) {
+            throw new CallStateException("no valid ims call to transfer");
+        }
+
         try {
-            if (mImsCall != null) {
-                mImsCall.consultativeTransfer(((ImsPhoneConnection) other).getImsCall());
-            } else {
-                throw new CallStateException("no valid ims call to transfer");
-            }
+            bgImsCall.consultativeTransfer(mImsCall);
         } catch (ImsException e) {
             throw new CallStateException("cannot transfer call");
         }
@@ -1413,9 +1430,7 @@ public class ImsPhoneConnection extends Connection implements
                 maybeInjectIsUsingVideoRingbackExtras(mExtras);
             }
 
-            if (android.telecom.flags.Flags.isUsingUnidirectionalVideoService()) {
-                maybeInjectIsUsingUnidirectionalVideoServiceExtras(mExtras);
-            }
+            maybeInjectIsUsingUnidirectionalVideoServiceExtras(mExtras);
 
             if (android.telecom.flags.Flags.isUsingCrs()) {
                 maybeInjectVideoCustomizedRingingSignalCallExtras(mExtras);
@@ -1848,7 +1863,9 @@ public class ImsPhoneConnection extends Connection implements
      */
     public void setRemotelyHeld() {
         mIsHeldByRemote = true;
-        onConnectionEvent(android.telecom.Connection.EVENT_CALL_REMOTELY_HELD, null);
+        if (!com.android.internal.telephony.flags.Flags.mapCsRemoteHoldEvents()) {
+            onConnectionEvent(android.telecom.Connection.EVENT_CALL_REMOTELY_HELD, null);
+        }
     }
 
     /**
@@ -1856,7 +1873,9 @@ public class ImsPhoneConnection extends Connection implements
      */
     public void setRemotelyUnheld() {
         mIsHeldByRemote = false;
-        onConnectionEvent(android.telecom.Connection.EVENT_CALL_REMOTELY_UNHELD, null);
+        if (!com.android.internal.telephony.flags.Flags.mapCsRemoteHoldEvents()) {
+            onConnectionEvent(android.telecom.Connection.EVENT_CALL_REMOTELY_UNHELD, null);
+        }
     }
 
     /**

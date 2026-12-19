@@ -609,6 +609,17 @@ public class DataNetwork extends StateMachine {
     @RadioAccessNetworkType
     private int mLastNotifiedAccessNetwork = AccessNetworkType.UNKNOWN;
 
+    /** Last notified data state. */
+    @DataState
+    private int mLastNotifiedDataState = TelephonyManager.DATA_UNKNOWN;
+
+    /** Last notified physical network transport type. */
+    @TransportType
+    private int mLastNotifiedPhysicalTransportType = AccessNetworkConstants.TRANSPORT_TYPE_INVALID;
+
+    /** Last notified physical network slot index. */
+    private int mLastNotifiedPhysicalSlotIndex = SubscriptionManager.INVALID_SIM_SLOT_INDEX;
+
     /**
      * Data service managers for accessing {@link AccessNetworkConstants#TRANSPORT_TYPE_WWAN} and
      * {@link AccessNetworkConstants#TRANSPORT_TYPE_WLAN} data services.
@@ -980,6 +991,15 @@ public class DataNetwork extends StateMachine {
                 @NonNull NetworkRequestList requestList);
 
         /**
+         * Called when DataNetwork requests to be torn down (e.g., due to DDS switch).
+         *
+         * @param dataNetwork The data network.
+         * @param reason The tear down reason.
+         */
+        public abstract void onTearDownRequested(@NonNull DataNetwork dataNetwork,
+                @TearDownReason int reason);
+
+        /**
          * Called when data network enters {@link DisconnectedState}. Note this is only called
          * when the data network was previously connected. For setup data network failed,
          * {@link #onSetupDataFailed(DataNetwork, NetworkRequestList, int, long)} is called.
@@ -1128,12 +1148,9 @@ public class DataNetwork extends StateMachine {
         mLastKnownRoamingState = mPhone.getServiceState().getDataRoamingFromRegistration();
         mSatellite = isSatellite;
         mDataAllowedReason = dataAllowedReason;
-        if (mFlags.enableTrafficDescriptorConnectionCapability()) {
-            mDataNetworkController.getDataProfileManager().setDataProfileUsedTime(dataProfile,
-                    SystemClock.elapsedRealtime());
-        } else {
-            dataProfile.setLastSetupTimestamp(SystemClock.elapsedRealtime());
-        }
+
+        mDataNetworkController.getDataProfileManager().setDataProfileUsedTime(dataProfile,
+                SystemClock.elapsedRealtime());
 
         mCid.put(AccessNetworkConstants.TRANSPORT_TYPE_WWAN, INVALID_CID);
         mCid.put(AccessNetworkConstants.TRANSPORT_TYPE_WLAN, INVALID_CID);
@@ -1462,11 +1479,7 @@ public class DataNetwork extends StateMachine {
 
                     updateSuspendState();
                     updateNetworkCapabilities();
-                    int accessNetwork = DataUtils.networkTypeToAccessNetworkType(networkType);
-                    if (accessNetwork != AccessNetworkType.UNKNOWN
-                            && (mLastNotifiedAccessNetwork != accessNetwork)) {
-                        notifyImsDataNetwork();
-                    }
+                    notifyImsDataNetwork();
                     break;
                 }
                 case EVENT_ATTACH_NETWORK_REQUEST: {
@@ -1779,8 +1792,7 @@ public class DataNetwork extends StateMachine {
                                 + " detected.", "62f66e7e-8d71-45de-a57b-dc5c78223fd5");
                     }
 
-                    if (mFlags.enableTrafficDescriptorConnectionCapability()
-                            && dataNetwork.getId() == response.getId()) {
+                    if (dataNetwork.getId() == response.getId()) {
                         mIsCidReuseTeardown = true;
                     }
                     // Do not actually invoke onTearDown, otherwise the existing data network will
@@ -1804,8 +1816,7 @@ public class DataNetwork extends StateMachine {
                 }
 
                 transitionTo(mConnectedState);
-            } else if (mFlags.enableTrafficDescriptorConnectionCapability()
-                    && mFailCause == DataFailCause.DUPLICATE_CID) {
+            } else if (mFailCause == DataFailCause.DUPLICATE_CID) {
                 int cid = response == null ? INVALID_CID : response.getId();
                 DataNetwork dataNetwork =
                         cid == INVALID_CID ? null : mDataNetworkController.getDataNetworkByCid(cid);
@@ -2010,13 +2021,33 @@ public class DataNetwork extends StateMachine {
                     Pair<List<DataCallResponse>, Boolean> result =
                             (Pair<List<DataCallResponse>, Boolean>) ar.result;
                     List<DataCallResponse> responseList = result.first;
+                    boolean requireExplicitDisconnect = result.second;
                     if (transport != mTransport) {
                         log("Dropped unrelated "
                                 + AccessNetworkConstants.transportTypeToString(transport)
                                 + " data call list changed event. " + responseList);
                     } else {
-                        log("Defer message " + eventToString(msg.what) + ":" + responseList);
-                        deferMessage(msg);
+                        if (mFlags.handleQosUpdateDuringHandover()) {
+                            DataCallResponse response = responseList.stream()
+                                    .filter(r -> mCid.get(mTransport) == r.getId())
+                                    .findFirst()
+                                    .orElse(null);
+                            if (response != null
+                                    && response.getLinkStatus()
+                                    != DataCallResponse.LINK_STATUS_INACTIVE) {
+                                log("Process data call list changed event in handover state. "
+                                        + responseList);
+                                onDataStateChanged(transport, responseList,
+                                        requireExplicitDisconnect);
+                            } else {
+                                log("Defer message " + eventToString(msg.what) + ":"
+                                        + responseList);
+                                deferMessage(msg);
+                            }
+                        } else {
+                            log("Defer message " + eventToString(msg.what) + ":" + responseList);
+                            deferMessage(msg);
+                        }
                     }
                     break;
                 case EVENT_WAITING_FOR_TEARING_DOWN_CONDITION_MET:
@@ -2334,7 +2365,13 @@ public class DataNetwork extends StateMachine {
                 if (isConnecting()) {
                     // Suppose response isn't received, straight tear down this session immediately.
                     log("tearDown after data call succeeds, or fails directly");
-                    tearDown(TEAR_DOWN_REASON_PREFERRED_DATA_SWITCHED);
+                    if (mFlags.fixImsPdnDisconnectUponSimRemoval()) {
+                        mDataNetworkCallback.invokeFromExecutor(() ->
+                                mDataNetworkCallback.onTearDownRequested(DataNetwork.this,
+                                        TEAR_DOWN_REASON_PREFERRED_DATA_SWITCHED));
+                    } else {
+                        tearDown(TEAR_DOWN_REASON_PREFERRED_DATA_SWITCHED);
+                    }
                 } else {
                     // Let Connectivity release this immediately after linger time expires.
                     log("Unregistering TNA-" + mNetworkAgent.getId());
@@ -2610,13 +2647,11 @@ public class DataNetwork extends StateMachine {
         }
 
         // Extract network capabilities from the traffic descriptor.
-        if (mFlags.enableTrafficDescriptorConnectionCapability()) {
-            for (TrafficDescriptor trafficDescriptor : mTrafficDescriptors) {
-                int netCap = mDataConfigManager.connectionCapabilityToNetworkCapability(
-                        trafficDescriptor.getConnectionCapability());
-                if (netCap != -1) {
-                    builder.addCapability(netCap);
-                }
+        for (TrafficDescriptor trafficDescriptor : mTrafficDescriptors) {
+            int netCap = mDataConfigManager.connectionCapabilityToNetworkCapability(
+                    trafficDescriptor.getConnectionCapability());
+            if (netCap != -1) {
+                builder.addCapability(netCap);
             }
         }
 
@@ -2906,6 +2941,7 @@ public class DataNetwork extends StateMachine {
             // To update NOT_SUSPENDED capability.
             updateNetworkCapabilities();
             notifyPreciseDataConnectionState();
+            notifyImsDataNetwork();
             mDataNetworkCallback.invokeFromExecutor(() ->
                     mDataNetworkCallback.onSuspendedStateChanged(DataNetwork.this, mSuspended));
         }
@@ -3363,7 +3399,7 @@ public class DataNetwork extends StateMachine {
                     transitionTo(mDisconnectedState);
                 }
             }
-        } else if (!(mFlags.supportExplicitDataDisconnect() && requireExplicitDisconnect)) {
+        } else if (!requireExplicitDisconnect) {
             // The data call response is missing from the list. This means the PDN is gone. This
             // is the PDN lost reported by the modem. We don't send another DEACTIVATE_DATA request
             // for that
@@ -3850,12 +3886,12 @@ public class DataNetwork extends StateMachine {
     /**
      * Send the IMS data network to the data service.
      *
-     * <p>
-     * Note that notify only when {@link DataState} or {@link RadioAccessNetworkType} or
+     * <p>Note that notify only when {@link DataState} or {@link RadioAccessNetworkType} or
      * mPhysicalNetworkTransportType or mPhysicalNetworkSlotIndex changes. Also, no notification
-     * when data state is {@link TelephonyManager#DATA_HANDOVER_IN_PROGRESS} or
-     * {@link TelephonyManager#DATA_SUSPENDED} or {@link TelephonyManager#DATA_UNKNOWN} since
-     * {@link android.hardware.radio.data.DataNetworkState} does not support these states.
+     * when data state is {@link TelephonyManager#DATA_HANDOVER_IN_PROGRESS} or {@link
+     * TelephonyManager#DATA_UNKNOWN} since {@link android.hardware.radio.data.DataNetworkState}
+     * does not support these states. Note that {@link TelephonyManager#DATA_SUSPENDED} is reported
+     * as {@link TelephonyManager#DATA_CONNECTED} since the HAL does not support suspended state.
      */
     private void notifyImsDataNetwork() {
         if (!mFlags.dataServiceNotifyImsDataNetwork() || !mNetworkCapabilities.hasCapability(
@@ -3864,7 +3900,6 @@ public class DataNetwork extends StateMachine {
         }
         int dataState = getState();
         if (dataState == TelephonyManager.DATA_HANDOVER_IN_PROGRESS
-                || (dataState == TelephonyManager.DATA_SUSPENDED)
                 || (dataState == TelephonyManager.DATA_UNKNOWN)) {
             return;
         }
@@ -3873,12 +3908,28 @@ public class DataNetwork extends StateMachine {
             dataNetwork = getLastKnownDataNetworkType();
         }
         int accessNetwork = DataUtils.networkTypeToAccessNetworkType(dataNetwork);
-        for (int transport : mAccessNetworksManager.getAvailableTransports()) {
-            mDataServiceManagers.get(transport).notifyImsDataNetwork(
-                    accessNetwork, dataState, mPhysicalNetworkTransportType,
-                    mPhysicalNetworkSlotIndex, null);
+
+        if (dataState == mLastNotifiedDataState
+                && accessNetwork == mLastNotifiedAccessNetwork
+                && mPhysicalNetworkTransportType == mLastNotifiedPhysicalTransportType
+                && mPhysicalNetworkSlotIndex == mLastNotifiedPhysicalSlotIndex) {
+            return;
         }
+
+        for (int transport : mAccessNetworksManager.getAvailableTransports()) {
+            mDataServiceManagers
+                    .get(transport)
+                    .notifyImsDataNetwork(
+                            accessNetwork,
+                            dataState,
+                            mPhysicalNetworkTransportType,
+                            mPhysicalNetworkSlotIndex,
+                            null);
+        }
+        mLastNotifiedDataState = dataState;
         mLastNotifiedAccessNetwork = accessNetwork;
+        mLastNotifiedPhysicalTransportType = mPhysicalNetworkTransportType;
+        mLastNotifiedPhysicalSlotIndex = mPhysicalNetworkSlotIndex;
     }
 
     /**
